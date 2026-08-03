@@ -2,6 +2,7 @@ import cv2
 import mediapipe as mp
 import math
 import numpy as np
+import time
 
 mp_hands = mp.solutions.hands
 hands = mp_hands.Hands(
@@ -14,18 +15,41 @@ cap = cv2.VideoCapture(0)
 
 CONVERGE_THRESHOLD = 0.15   # threshold จีบ 4 นิ้วรวมกัน (toggle ON/OFF)
 PINCH_THRESHOLD = 0.6       # threshold จีบทีละมือ (เปลี่ยนฟิลเตอร์)
+FILTER_COOLDOWN = 0.8  # วินาที
 Z_THRESHOLD = 0.05          # ระยะขยับลึก/ตื้นที่ต้องดัน/ดึงถึงจะ trigger
 
-FILTER_NAMES = ["B&W Scan", "Edge Glow", "Thermal", "Negative"]
+FILTER_NAMES = [
+    "B&W Scan",
+    "Cyberpunk",
+    "VHS Glitch",
+    "Thermal",
+    "X-Ray",
+    "Halftone Vision",
+    "Cartoon",
+    "Negative"
+]
+
 current_filter = 0
+
+filter_transition = 0
+TRANSITION_DURATION = 0.2
 
 is_activated = False
 was_converged = False
 
 # เก็บ state ของมือแต่ละข้างแยกกัน สำหรับตรวจจับดัน/ดึง
 hand_state = {
-    "Right": {"was_pinching": False, "start_z": None, "triggered": False},
-    "Left":  {"was_pinching": False, "start_z": None, "triggered": False},
+    "Right": {
+        "was_pinching": False,
+        "start_z": None,
+        "last_trigger": 0
+    },
+
+    "Left": {
+        "was_pinching": False,
+        "start_z": None,
+        "last_trigger": 0
+    },
 }
 
 
@@ -85,6 +109,9 @@ def get_pinch_z(hand_landmarks):
     # ใช้ z เฉลี่ยของโป้ง+ชี้ เป็นตัวแทนความลึกของจุดจีบ
     return (hand_landmarks.landmark[4].z + hand_landmarks.landmark[8].z) / 2
 
+def trigger_transition():
+    global filter_transition
+    filter_transition = time.time()
 
 def apply_filter(img, sorted_points, filter_idx):
     h, w, _ = img.shape
@@ -94,27 +121,165 @@ def apply_filter(img, sorted_points, filter_idx):
     cv2.fillPoly(mask, [pts], 255)
 
     if filter_idx == 0:
-        # ขาวดำ + scanline
+        # B&W Scan
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        gray = cv2.convertScaleAbs(gray, alpha=1.3, beta=-10)
         processed = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        for y in range(0, h, 4):
-            processed[y:y+1, :] = (processed[y:y+1, :] * 0.6).astype(np.uint8)
+
+        for y in range(0, h, 5):
+            processed[y:y+1] = processed[y:y+1] * 0.5
+
 
     elif filter_idx == 1:
-        # ขอบเรืองแสงสีฟ้า บนพื้นดำ
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        edges = cv2.Canny(gray, 60, 150)
-        processed = np.zeros_like(img)
-        processed[edges > 0] = (255, 255, 0)   # cyan (BGR)
+        # Cyberpunk
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+
+        hsv[:,:,0] = (hsv[:,:,0] + 130) % 180
+        hsv[:,:,1] = np.clip(hsv[:,:,1]*1.8,0,255)
+
+        processed = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
 
     elif filter_idx == 2:
-        # thermal cam
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        processed = cv2.applyColorMap(gray, cv2.COLORMAP_JET)
+        # VHS Glitch
+        processed = img.copy()
+
+        shift = 8
+
+        processed[:,:,0] = np.roll(
+            processed[:,:,0], shift, axis=1
+        )
+
+        noise = np.random.randint(
+            0,40,img.shape,
+            dtype=np.uint8
+        )
+
+        processed = cv2.add(
+            processed,
+            noise
+        )
+
+
+    elif filter_idx == 3:
+        # Thermal
+        gray = cv2.cvtColor(
+            img,
+            cv2.COLOR_BGR2GRAY
+        )
+
+        processed = cv2.applyColorMap(
+            gray,
+            cv2.COLORMAP_JET
+        )
+
+
+    elif filter_idx == 4:
+        # X-Ray
+
+        gray = cv2.cvtColor(
+            img,
+            cv2.COLOR_BGR2GRAY
+        )
+
+        # เพิ่ม contrast
+        gray = cv2.equalizeHist(gray)
+
+        # ทำให้เหมือนภาพ X-Ray
+        xray = cv2.cvtColor(
+            gray,
+            cv2.COLOR_GRAY2BGR
+        )
+
+        xray[:,:,0] = gray * 0.6
+        xray[:,:,1] = gray * 0.9
+        xray[:,:,2] = gray
+
+        processed = np.clip(
+            xray,
+            0,
+            255
+        ).astype(np.uint8)
+
+
+    elif filter_idx == 5:
+        # Halftone Visionละเอียด
+
+        gray = cv2.cvtColor(
+            img,
+            cv2.COLOR_BGR2GRAY
+        )
+
+        spacing = 3   # ระยะห่างจุด (ลด = ละเอียดขึ้น)
+
+        processed = np.zeros_like(img)
+
+        for y in range(0, h, spacing):
+            for x in range(0, w, spacing):
+
+                brightness = gray[y, x]
+
+                # จุดเล็กตามความสว่าง
+                radius = int(
+                    (brightness / 255) * 2.5
+                )
+
+                if radius > 0:
+                    cv2.circle(
+                        processed,
+                        (x, y),
+                        radius,
+                        (255,80,30),
+                        -1
+                    )
+
+        # เพิ่มพื้นหลังดำ
+        processed = cv2.addWeighted(
+            processed,
+            1,
+            np.zeros_like(processed),
+            0,
+            0
+        )
+
+
+    elif filter_idx == 6:
+        # Cartoon
+
+        gray = cv2.cvtColor(
+            img,
+            cv2.COLOR_BGR2GRAY
+        )
+
+        blur = cv2.medianBlur(
+            gray,
+            7
+        )
+
+        edges = cv2.adaptiveThreshold(
+            blur,
+            255,
+            cv2.ADAPTIVE_THRESH_MEAN_C,
+            cv2.THRESH_BINARY,
+            9,
+            9
+        )
+
+        color = cv2.bilateralFilter(
+            img,
+            9,
+            250,
+            250
+        )
+
+        processed = cv2.bitwise_and(
+            color,
+            color,
+            mask=edges
+        )
+
 
     else:
-        # negative
+        # Negative
         processed = cv2.bitwise_not(img)
 
     mask_3ch = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
@@ -178,19 +343,36 @@ while True:
                     state["start_z"] = get_pinch_z(hand_landmarks)
                     state["triggered"] = False
 
-                elif pinching and state["was_pinching"] and not state["triggered"]:
+                elif pinching and state["was_pinching"]:
                     current_z = get_pinch_z(hand_landmarks)
                     delta_z = current_z - state["start_z"]
 
-                    if hand_label == "Right" and delta_z < -Z_THRESHOLD:
-                        # ขวา ดันไปข้างหน้า (z ลดลง = ใกล้กล้องขึ้น) -> ฟิลเตอร์ถัดไป
-                        current_filter = (current_filter + 1) % len(FILTER_NAMES)
-                        state["triggered"] = True
+                    now = time.time()
 
-                    elif hand_label == "Left" and delta_z > Z_THRESHOLD:
-                        # ซ้าย ถอยหลัง (z เพิ่มขึ้น = ไกลกล้องขึ้น) -> ฟิลเตอร์ก่อนหน้า
-                        current_filter = (current_filter - 1) % len(FILTER_NAMES)
-                        state["triggered"] = True
+                    if now - state["last_trigger"] > FILTER_COOLDOWN:
+
+                        if hand_label == "Right" and delta_z < -Z_THRESHOLD:
+
+                            current_filter = (
+                                current_filter + 1
+                            ) % len(FILTER_NAMES)
+
+                            trigger_transition()
+
+                            state["last_trigger"] = now
+                            state["start_z"] = get_pinch_z(hand_landmarks)
+
+
+                        elif hand_label == "Left" and delta_z > Z_THRESHOLD:
+
+                            current_filter = (
+                                current_filter - 1
+                            ) % len(FILTER_NAMES)
+
+                            trigger_transition()
+
+                            state["last_trigger"] = now
+                            state["start_z"] = get_pinch_z(hand_landmarks)
 
                 state["was_pinching"] = pinching
 
@@ -207,7 +389,11 @@ while True:
     # มือไหนหายไปจากเฟรม ให้ reset state ของมือนั้น กันค้าง
     for label in ("Right", "Left"):
         if label not in seen_labels:
-            hand_state[label] = {"was_pinching": False, "start_z": None, "triggered": False}
+            hand_state[label] = {
+                "was_pinching": False,
+                "start_z": None,
+                "last_trigger": 0
+            }
 
     if converged_now and not was_converged:
         is_activated = not is_activated
@@ -233,6 +419,27 @@ while True:
     if is_activated:
         cv2.putText(img, f"Filter: {FILTER_NAMES[current_filter]}", (50, 90),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
+
+    if filter_transition:
+
+        elapsed = time.time() - filter_transition
+
+        if elapsed < TRANSITION_DURATION:
+
+            alpha = 1 - elapsed / TRANSITION_DURATION
+
+            flash = np.ones_like(img) * 255
+
+            img = cv2.addWeighted(
+                img,
+                1-alpha*0.5,
+                flash,
+                alpha*0.5,
+                0
+            )
+
+        else:
+            filter_transition = 0
 
     cv2.imshow("Hand Tracking", img)
 
