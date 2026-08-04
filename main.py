@@ -202,45 +202,23 @@ def apply_filter(img, sorted_points, filter_idx):
 
 
     elif filter_idx == 5:
-        # Halftone Visionละเอียด
-
-        gray = cv2.cvtColor(
-            img,
-            cv2.COLOR_BGR2GRAY
-        )
-
-        spacing = 3   # ระยะห่างจุด (ลด = ละเอียดขึ้น)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        spacing = 4  # เพิ่มจาก 3 ช่วยลดจำนวนรอบด้วย
 
         processed = np.zeros_like(img)
 
-        for y in range(0, h, spacing):
-            for x in range(0, w, spacing):
+        # จำกัดพื้นที่คำนวณแค่ bounding box ของกรอบ ไม่ใช่ทั้งเฟรม
+        xs = [p[0] for p in sorted_points]
+        ys = [p[1] for p in sorted_points]
+        x_min, x_max = max(0, min(xs)), min(w, max(xs))
+        y_min, y_max = max(0, min(ys)), min(h, max(ys))
 
+        for y in range(y_min, y_max, spacing):
+            for x in range(x_min, x_max, spacing):
                 brightness = gray[y, x]
-
-                # จุดเล็กตามความสว่าง
-                radius = int(
-                    (brightness / 255) * 2.5
-                )
-
+                radius = int((brightness / 255) * 2.5)
                 if radius > 0:
-                    cv2.circle(
-                        processed,
-                        (x, y),
-                        radius,
-                        (255,80,30),
-                        -1
-                    )
-
-        # เพิ่มพื้นหลังดำ
-        processed = cv2.addWeighted(
-            processed,
-            1,
-            np.zeros_like(processed),
-            0,
-            0
-        )
-
+                    cv2.circle(processed, (x, y), radius, (255, 80, 30), -1)
 
     elif filter_idx == 6:
         # Cartoon
